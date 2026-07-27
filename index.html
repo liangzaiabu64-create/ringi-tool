@@ -242,11 +242,15 @@ ROW_ITEM_FIRST = 31     # 品目1行目
 N_TEMPLATE_ITEMS = 3    # テンプレートの品目行数(31,32,33)
 ROW_TOTAL = 34          # 合計
 ROW_TAX = 35            # 別途消費税
+ROW_GAP23 = 37          # 「2」と「3」の間の余分な空白行(36,37の2行 → 37を削除して1行に)
 ROW_PAY_TERM = 38       # F38 支払条件
 ROW_PAY_FIRST = 40      # 支払予定1行目(40,41,42)
 N_TEMPLATE_PAY = 3
 ROW_DELIV_LABEL = 44    # B44 「4 納期」, F44 納期1行目
 N_TEMPLATE_DELIV = 3    # 44,45,46
+ROW_PLAN = 48           # F48 計画区分 / O48 計画No・名称
+ROW_BUDGET = 49         # Q49 「n月予算:」 / R49 予算額(未入力なら行ごと削除)
+ROW_PLACE = 52          # F52 設置個所
 ROW_ATTACH = 55         # F55 添付資料
 ROW_BESSHI = 58         # B58 別紙(n)枚
 
@@ -259,6 +263,24 @@ def _wrap_lines(text, cap):
     return max(1, -(-units // cap))  # ceil
 
 
+def _writable_cell(ws, row, col):
+    """
+    書き込み可能なセルを返す。
+    openpyxl の insert_rows/delete_rows はセル実体をそのまま移動させるため、
+    結合範囲の左上セルが MergedCell のまま取り残されることがある
+    (品目8件以上などで発生し、.value が read-only になって書き込みが失敗する)。
+    その場合は書式を引き継いだ実セルに差し替える(結合範囲はそのまま保持される)。
+    """
+    from openpyxl.cell.cell import Cell, MergedCell
+    cell = ws.cell(row=row, column=col)
+    if isinstance(cell, MergedCell):
+        fresh = Cell(ws, row=row, column=col)
+        fresh._style = copy(cell._style)
+        ws._cells[(row, col)] = fresh
+        cell = fresh
+    return cell
+
+
 def _set(ws, row, col, value):
     """結合セルでも安全に値を設定(左上セルに書く)。"""
     from openpyxl.cell.cell import MergedCell
@@ -267,8 +289,10 @@ def _set(ws, row, col, value):
         # 属するマージ範囲の左上を探す
         for m in ws.merged_cells.ranges:
             if (m.min_row <= row <= m.max_row) and (m.min_col <= col <= m.max_col):
-                ws.cell(row=m.min_row, column=m.min_col).value = value
+                _writable_cell(ws, m.min_row, m.min_col).value = value
                 return
+        # どの結合にも属さない MergedCell = 行操作で取り残された実体。実セルに戻して書く
+        _writable_cell(ws, row, col).value = value
         return
     cell.value = value
 
@@ -335,6 +359,10 @@ def generate(data: dict, out_path: str):
     n_items = len(items)
     pay_plan = data.get("pay_plan", []) or [{"label": "支払予定", "ym": ""}]
     delivery = data.get("delivery", []) or [""]
+    # 予算(任意)。未入力なら予算行ごと詰めて「5」と「6」の間を常に1行に保つ
+    b_month = str(data.get("budget_month") or "").strip()
+    b_amt = data.get("budget_amount")
+    has_budget = bool(b_month) and b_amt not in (None, "", 0)
 
     # ====== 行数差を吸収(下のセクションから順に処理して行番号ズレを防ぐ) ======
     # 各ブロック1行分の結合列範囲(テンプレートから確定済み)
@@ -342,6 +370,9 @@ def generate(data: dict, out_path: str):
     PAY_MERGES = [(11, 14)]   # K:N
     DELIV_MERGES = [(6, 10)]  # F:J
 
+    # 0) 予算行が未入力なら削除 →「5 計画区分」と「6 設置個所」の間を常に1行に
+    if not has_budget:
+        _delete_blank_row(ws, ROW_BUDGET)
     # 1) 納期行の調整
     # 納期はラベル行(空)+内容行×n の構成(内容は見出しの1行下から)
     _adjust_block(ws, ROW_DELIV_LABEL, N_TEMPLATE_DELIV, len(delivery) + 1,
@@ -349,7 +380,9 @@ def generate(data: dict, out_path: str):
     # 2) 支払予定行の調整
     _adjust_block(ws, ROW_PAY_FIRST, N_TEMPLATE_PAY, len(pay_plan),
                   style_col_from=6, merge_spec=PAY_MERGES)
-    # 3) 品目行の調整(最上段)
+    # 3) 余分な空白行を削除 →「2 品名…」と「3 支払条件」の間を1行に
+    _delete_blank_row(ws, ROW_GAP23)
+    # 4) 品目行の調整(最上段)
     _adjust_block(ws, ROW_ITEM_FIRST, N_TEMPLATE_ITEMS, n_items,
                   style_col_from=3, merge_spec=ITEM_MERGES)
 
@@ -357,34 +390,41 @@ def generate(data: dict, out_path: str):
     item_shift = n_items - N_TEMPLATE_ITEMS
     pay_shift = len(pay_plan) - N_TEMPLATE_PAY
     dlv_shift = (len(delivery) + 1) - N_TEMPLATE_DELIV
+    gap_shift = -1                            # 空白行(37)の削除は常時
+    bud_shift = 0 if has_budget else -1       # 予算行(49)の削除
     # 各アンカーの調整後行
     r_total = ROW_TOTAL + item_shift
     r_tax = ROW_TAX + item_shift
-    r_pay_term = ROW_PAY_TERM + item_shift
-    r_pay_first = ROW_PAY_FIRST + item_shift
-    r_deliv_label = ROW_DELIV_LABEL + item_shift + pay_shift
-    r_attach = ROW_ATTACH + item_shift + pay_shift + dlv_shift
-    r_besshi = ROW_BESSHI + item_shift + pay_shift + dlv_shift
+    r_pay_term = ROW_PAY_TERM + item_shift + gap_shift
+    r_pay_first = ROW_PAY_FIRST + item_shift + gap_shift
+    r_deliv_label = ROW_DELIV_LABEL + item_shift + pay_shift + gap_shift
+    base_shift = item_shift + pay_shift + dlv_shift + gap_shift
+    r_plan = ROW_PLAN + base_shift
+    r_budget = ROW_BUDGET + base_shift        # has_budget のときだけ使う
+    r_place = ROW_PLACE + base_shift + bud_shift
+    r_attach = ROW_ATTACH + base_shift + bud_shift
+    r_besshi = ROW_BESSHI + base_shift + bud_shift
 
-    # --- 行シフトが起きた場合は無加工テンプレから書式を丸ごと復元 ---
+    # --- 無加工テンプレから書式を丸ごと復元 ---
     # openpyxlの行削除/挿入は結合セル内部の罫線を失い、行高さもずらさないため、
     # 「テンプレ行 → 調整後の対応行」へスタイルと行高さを再適用する(欠け・二重の両方を防ぐ)。
-    if item_shift or pay_shift or dlv_shift:
-        pairs = [(30, 30)]
-        for i in range(n_items):
-            pairs.append((min(ROW_ITEM_FIRST + i, ROW_ITEM_FIRST + 2), ROW_ITEM_FIRST + i))
-        pairs += [(ROW_TOTAL, r_total), (ROW_TAX, r_tax)]
-        for t in (36, 37, ROW_PAY_TERM, 39):
-            pairs.append((t, t + item_shift))
-        for i in range(len(pay_plan)):
-            pairs.append((min(ROW_PAY_FIRST + i, ROW_PAY_FIRST + 2), r_pay_first + i))
-        pairs.append((43, 43 + item_shift + pay_shift))
-        pairs.append((ROW_DELIV_LABEL, r_deliv_label))  # ラベル行
-        for i in range(len(delivery)):
-            pairs.append((min(ROW_DELIV_LABEL + 1 + i, ROW_DELIV_LABEL + 2), r_deliv_label + 1 + i))
-        for t in range(47, 59):
-            pairs.append((t, t + item_shift + pay_shift + dlv_shift))
-        _restyle_after_shift(ws, pairs)
+    pairs = [(30, 30)]
+    for i in range(n_items):
+        pairs.append((min(ROW_ITEM_FIRST + i, ROW_ITEM_FIRST + 2), ROW_ITEM_FIRST + i))
+    pairs += [(ROW_TOTAL, r_total), (ROW_TAX, r_tax)]
+    pairs.append((36, 36 + item_shift))       # 2と3の間に残す空白行(37は削除済み)
+    pairs += [(ROW_PAY_TERM, r_pay_term), (39, r_pay_term + 1)]
+    for i in range(len(pay_plan)):
+        pairs.append((min(ROW_PAY_FIRST + i, ROW_PAY_FIRST + 2), r_pay_first + i))
+    pairs.append((43, r_deliv_label - 1))
+    pairs.append((ROW_DELIV_LABEL, r_deliv_label))  # ラベル行
+    for i in range(len(delivery)):
+        pairs.append((min(ROW_DELIV_LABEL + 1 + i, ROW_DELIV_LABEL + 2), r_deliv_label + 1 + i))
+    for t in range(47, 59):
+        if t == ROW_BUDGET and not has_budget:
+            continue                          # 削除済み
+        pairs.append((t, t + base_shift + (0 if t <= ROW_BUDGET else bud_shift)))
+    _restyle_after_shift(ws, pairs)
 
     # --- ヘッダ: 申請日(西暦)・連絡責任者・件名・起案理由 ---
     _set(ws, ROW_DATE, 21, _parse_date(data.get("app_date")))  # U3
@@ -392,13 +432,24 @@ def generate(data: dict, out_path: str):
         contact = (data.get("contact") or "").strip()
         _set(ws, ROW_CONTACT, 18, f"（連絡責任者：　{contact}　）")  # R10
     _set(ws, ROW_KENMEI, 5, data.get("kenmei", ""))        # E12
+    # 起案理由の本文はテンプレではG列開始だが、他項目(支払条件・納期・計画区分・
+    # 設置個所・添付資料)の本文はF列開始。左端を揃えるため結合をF列まで広げる。
+    ws.unmerge_cells(f"G{ROW_REASON}:AA{ROW_REASON + 4}")
+    _rsrc = ws.cell(row=ROW_REASON, column=7)
+    _rdst = ws.cell(row=ROW_REASON, column=6)
+    _rdst.font = copy(_rsrc.font)
+    _rdst.border = copy(_rsrc.border)
+    _rdst.fill = copy(_rsrc.fill)
+    _rdst.alignment = copy(_rsrc.alignment)
+    _rdst.number_format = _rsrc.number_format
+    ws.merge_cells(f"F{ROW_REASON}:AA{ROW_REASON + 4}")
     # 起案理由: 見出し行に揃えず1行下から開始(先頭に改行)。
     # 文章量に応じて行高さを自動調整し、末尾にも1行ぶんの余白を確保して
     # 「２ 品名…」との間が空くようにする。
     reason = data.get("reason", "")
-    _set(ws, ROW_REASON, 7, ("\n" + reason) if reason else "")  # G24 (結合G24:AA28)
+    _set(ws, ROW_REASON, 6, ("\n" + reason) if reason else "")  # F24 (結合F24:AA28)
     if reason:
-        r_lines = _wrap_lines(reason, 62) + 2  # 先頭1行 + 本文 + 末尾1行
+        r_lines = _wrap_lines(reason, 65) + 2  # 先頭1行 + 本文 + 末尾1行(F:AAは約65単位/行)
         need = r_lines * 14.4                  # 11ptフォントの行高さ目安
         base = 5 * 13.0                        # テンプレ既定(5行×13pt)
         if need > base:
@@ -490,17 +541,11 @@ def generate(data: dict, out_path: str):
                               top=_Side(style="double"), bottom=copy(b.bottom))
 
     # --- 計画区分・設置個所 ---
-    base_shift = item_shift + pay_shift + dlv_shift
-    r_plan = 48 + base_shift     # F48 区分 / O48 No・名称
-    r_budget = 49 + base_shift   # Q49 「8月予算:」 / R49 金額(¥書式)
-    r_place = 52 + base_shift    # F52 設置個所
     if data.get("plan_kubun"):
         _set(ws, r_plan, 6, data["plan_kubun"])                    # F
     if data.get("plan_no"):
         _set(ws, r_plan, 15, data["plan_no"])                      # O
-    b_month = str(data.get("budget_month") or "").strip()
-    b_amt = data.get("budget_amount")
-    if b_month and b_amt not in (None, "", 0):
+    if has_budget:
         _set(ws, r_budget, 17, f"{b_month}月予算:")                # Q
         _set(ws, r_budget, 18, float(b_amt))                       # R
         ws.cell(row=r_budget, column=18).number_format = '"¥"#,##0_);[Red]\\("¥"#,##0\\)'
@@ -511,6 +556,11 @@ def generate(data: dict, out_path: str):
     attach = data.get("attach") or f"御見積書{n_items if multi else 1}通"
     _set(ws, r_attach, 6, attach)
     _set(ws, r_besshi, 2, f"別紙（　{n_items}　）枚")
+
+    # --- 印刷範囲を別紙行に追従させる ---
+    # テンプレの印刷範囲はA1:AA59固定で、openpyxlの行挿入/削除では追従しない。
+    # 品目数が3以外だと下に余白が残ったり、逆に別紙行が範囲外に落ちるため毎回引き直す。
+    ws.print_area = f"A1:AA{r_besshi + 1}"   # 別紙の下は1行だけ空ける
 
     # --- 見積書シートへ添付(PDF/画像→PNG化済み)を貼り付け ---
     quote_images = data.get("quote_images") or []
@@ -659,6 +709,13 @@ def _adjust_block(ws, first_row, template_count, target_count, style_col_from,
             _unmerge_row(ws, row_to_del)
         _shift_merges_up(ws, first_row + target_count, remove_count)
         ws.delete_rows(first_row + target_count, amount=remove_count)
+
+
+def _delete_blank_row(ws, row):
+    """空白行を1行削除し、以降の結合範囲を1行ぶん繰り上げる。"""
+    _unmerge_row(ws, row)          # 予算行のR49:U49など、その行の結合を先に解除
+    _shift_merges_up(ws, row + 1, 1)
+    ws.delete_rows(row, amount=1)
 
 
 def _shift_merges_down(ws, at_row, amount):
