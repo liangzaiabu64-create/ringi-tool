@@ -374,8 +374,9 @@ def generate(data: dict, out_path: str):
     if not has_budget:
         _delete_blank_row(ws, ROW_BUDGET)
     # 1) 納期行の調整
-    # 納期はラベル行(空)+内容行×n の構成(内容は見出しの1行下から)
-    _adjust_block(ws, ROW_DELIV_LABEL, N_TEMPLATE_DELIV, len(delivery) + 1,
+    # 納期はラベル行(空)+内容行×n+末尾の空白1行 の構成(内容は見出しの1行下から)。
+    # 末尾の空白行が「4 納期」と「5 計画区分」の間の1行になる。
+    _adjust_block(ws, ROW_DELIV_LABEL, N_TEMPLATE_DELIV, len(delivery) + 2,
                   style_col_from=6, merge_spec=DELIV_MERGES)
     # 2) 支払予定行の調整
     _adjust_block(ws, ROW_PAY_FIRST, N_TEMPLATE_PAY, len(pay_plan),
@@ -389,7 +390,7 @@ def generate(data: dict, out_path: str):
     # ====== ここから値を流し込む。行番号は調整後にずれているので再計算 ======
     item_shift = n_items - N_TEMPLATE_ITEMS
     pay_shift = len(pay_plan) - N_TEMPLATE_PAY
-    dlv_shift = (len(delivery) + 1) - N_TEMPLATE_DELIV
+    dlv_shift = (len(delivery) + 2) - N_TEMPLATE_DELIV
     gap_shift = -1                            # 空白行(37)の削除は常時
     bud_shift = 0 if has_budget else -1       # 予算行(49)の削除
     # 各アンカーの調整後行
@@ -420,6 +421,8 @@ def generate(data: dict, out_path: str):
     pairs.append((ROW_DELIV_LABEL, r_deliv_label))  # ラベル行
     for i in range(len(delivery)):
         pairs.append((min(ROW_DELIV_LABEL + 1 + i, ROW_DELIV_LABEL + 2), r_deliv_label + 1 + i))
+    # 4と5の間の空白行(43行と同じ空白行の書式・行高を当てる)
+    pairs.append((43, r_deliv_label + 1 + len(delivery)))
     for t in range(47, 59):
         if t == ROW_BUDGET and not has_budget:
             continue                          # 削除済み
