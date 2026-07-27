@@ -331,6 +331,29 @@ def _unmerge_row(ws, row):
             ws.unmerge_cells(rng)
 
 
+def _strip_broken_names(wb):
+    """
+    テンプレート由来の壊れた定義名(名前付き範囲)を保存前に取り除く。
+    元ブックの履歴で残った名前が #REF! や存在しない外部ブック([1]〜[12])を指しており、
+    参照先の externalLinks パートがファイルに無いため、Excelで開くたびに
+    「一部の内容に問題が見つかりました」の修復ダイアログが出る。
+    シート内の数式はこれらを一切参照していないので削除して差し支えない。
+    印刷範囲(_xlnm.Print_Area)は ws.print_area で別管理されるため対象外。
+    """
+    import re as _re
+
+    def _broken(value):
+        value = str(value)
+        return ("#REF!" in value) or bool(_re.search(r"\[\d+\]", value))
+
+    for holder in [wb] + list(wb.worksheets):
+        names = getattr(holder, "defined_names", None)
+        if names is None:
+            continue
+        for name in [n for n, d in names.items() if _broken(d.value)]:
+            del names[name]
+
+
 def generate(data: dict, out_path: str):
     """
     data 構造:
@@ -570,6 +593,7 @@ def generate(data: dict, out_path: str):
     if quote_images:
         _paste_quotes(wb, quote_images)
 
+    _strip_broken_names(wb)
     wb.save(out_path)
     return out_path
 
@@ -902,6 +926,7 @@ def generate_order(data: dict, out):
               U_COL_NAME, U_COL_QTY, U_COL_UNIT, U_COL_PRICE, U_COL_AMOUNT,
               put_vendor=False)
 
+    _strip_broken_names(wb)
     wb.save(out)
     return out
 
