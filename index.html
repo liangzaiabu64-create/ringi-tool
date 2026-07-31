@@ -100,6 +100,9 @@
   .uthumb .pdf{width:74px;height:60px;border-radius:7px;border:1px solid var(--violet-line);background:#fff;display:grid;place-items:center;color:#9a7fa6;font-size:10px;font-weight:700}
   .uthumb .x{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:99px;border:none;background:var(--violet);color:#fff;cursor:pointer;font-size:12px;line-height:1}
   .uact{display:flex;gap:9px;justify-content:center;margin-top:13px;flex-wrap:wrap}
+  .unote{width:100%;max-width:560px;border:1px solid var(--violet-line);border-radius:9px;padding:8px 11px;font-family:inherit;font-size:12px;color:var(--ink);background:#fff}
+  .unote:focus{outline:none;border-color:var(--violet);box-shadow:0 0 0 3px rgba(91,75,138,.1)}
+  .unote::placeholder{color:#a99ec2}
   .btn-extract{background:linear-gradient(160deg,var(--violet),#4a3d73);color:#fff;border:none;border-radius:9px;padding:10px 22px;font-family:inherit;font-weight:700;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:8px;transition:.2s}
   .btn-extract:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(91,75,138,.3)}
   .btn-extract:disabled{opacity:.5;cursor:not-allowed}
@@ -115,8 +118,11 @@
   .fld:focus{outline:none;border-color:var(--navy);box-shadow:0 0 0 3px rgba(27,58,91,.1)}
   textarea.fld{resize:vertical;min-height:92px;line-height:1.7}
   .fld::placeholder{color:#b3aa98}
-  .reasontools{display:flex;justify-content:flex-end;margin-top:6px}
-  .relink{font-size:11.5px;font-weight:700;color:var(--violet);background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+  .reasontools{display:flex;justify-content:flex-end;align-items:center;gap:9px;margin-top:6px}
+  .ainote{flex:1;min-width:0;border:1px solid var(--edge);border-radius:8px;padding:7px 10px;font-family:inherit;font-size:12px;color:var(--ink);background:#fff}
+  .ainote:focus{outline:none;border-color:var(--violet);box-shadow:0 0 0 3px rgba(91,75,138,.1)}
+  .ainote::placeholder{color:#b3aa98}
+  .relink{flex:none;font-size:11.5px;font-weight:700;color:var(--violet);background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
   .relink:hover{text-decoration:underline}.relink:disabled{opacity:.5;cursor:default}
   .items-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
   .items-h label{font-size:12px;font-weight:700;color:var(--navy);margin:0}
@@ -475,12 +481,17 @@ def generate(data: dict, out_path: str):
     reason = data.get("reason", "")
     _set(ws, ROW_REASON, 6, ("\n" + reason) if reason else "")  # F24 (結合F24:AA28)
     if reason:
+        LINE = 14.4                            # 11ptフォント1行ぶんの高さ目安
         r_lines = _wrap_lines(reason, 65) + 2  # 先頭1行 + 本文 + 末尾1行(F:AAは約65単位/行)
-        need = r_lines * 14.4                  # 11ptフォントの行高さ目安
+        need = r_lines * LINE
         base = 5 * 13.0                        # テンプレ既定(5行×13pt)
         if need > base:
-            per = need / 5.0
-            for rr in range(ROW_REASON, ROW_REASON + 5):
+            # 見出し行(24)だけは1行ぶんの高さに固定する。ここを一緒に広げると
+            # 縦中央揃えの「１ 起案理由」が下がり、本文1行目と同じ高さに並んでしまう。
+            # 広げるぶんは25〜28行に振り分ける(結合セルなので本文の体裁は変わらない)。
+            ws.row_dimensions[ROW_REASON].height = LINE
+            per = (need - LINE) / 4.0
+            for rr in range(ROW_REASON + 1, ROW_REASON + 5):
                 ws.row_dimensions[rr].height = per
 
     # --- 品目 ---
@@ -611,9 +622,11 @@ def _parse_date(s):
 def _paste_quotes(wb, images_b64):
     """
     アップロードされた見積書(PNG base64のリスト)を「見積書」シートに貼り付ける。
-    1枚 = 印刷1ページになるよう、各画像に40行×18pt(=720pt)のブロックを割り当て、
-    行高さで改ページ位置を設計的に固定する(A4縦・余白標準で1ページ=約734pt)。
-    ※手動改ページ(rowBreaks)はビューアによって無視されるため併用に留める。
+    1枚 = 印刷1ページになるよう、各画像に40行×16.5pt(=660pt)のブロックを割り当て、
+    ブロック境界に手動改ページ(rowBreaks)を入れて1ページ1枚を固定する。
+    660ptはA4縦(印字可能約734pt)だけでなく、プリンタ/PDFドライバが用紙をレターに
+    差し替えた場合(同684pt)や余白を広げられた場合にも収まる値。ここが印字可能高さを
+    超えると、ブロックの余りが次ページへ送られて画像1枚ごとに白紙が増える。
     依存: Pillow (Pyodideでは boot 時に loadPackage('Pillow') 済み)
     """
     import base64 as _b64
@@ -644,9 +657,9 @@ def _paste_quotes(wb, images_b64):
                           header=0.3, footer=0.3)
 
     BLOCK_ROWS = 40    # 1画像あたりの行数
-    ROW_PT = 18.0      # 行高さ(pt)。40行×18pt=720pt ≦ 印刷可能高さ(約734pt)
+    ROW_PT = 16.5      # 行高さ(pt)。40行×16.5pt=660pt ≦ レターの印刷可能高さ(684pt)
     TARGET_W = 620     # px。等倍印刷でA4縦の印刷可能幅(約660px)に収まる
-    TARGET_H = 940     # px(=705pt)。1ブロック(720pt=960px)に必ず収まる上限
+    TARGET_H = 860     # px(=645pt)。1ブロック(660pt=880px)に必ず収まる上限
 
     # 使用する全行の高さを先に設定(これで自然改ページが必ずブロック境界に揃う)
     total_rows = BLOCK_ROWS * len(imgs)
@@ -1010,21 +1023,54 @@ function todayISO(){const t=new Date();return t.getFullYear()+"-"+String(t.getMo
 // "YYYY-MM" の月計算と表示変換("2026年7月")
 function ymAdd(ym,k){if(!/^\d{4}-\d{2}$/.test(ym||""))return "";let[y,m]=ym.split("-").map(Number);m+=k;while(m<1){m+=12;y--}while(m>12){m-=12;y++}return y+"-"+String(m).padStart(2,"0")}
 function ymDisp(ym){if(!/^\d{4}-\d{2}$/.test(ym||""))return "";const[y,m]=ym.split("-").map(Number);return y+"年"+m+"月"}
+// 描画済みキャンバスが白紙かどうか判定する。
+// スキャンした見積書PDFには裏面の白紙ページが混ざりがちで、そのまま貼ると
+// 出力Excel(およびPDF)に白紙が1枚増えてしまうため、貼り付け前にふるい落とす。
+// 端のスキャン汚れを拾わないよう周囲4%を除き、明確に濃い画素だけを数える。
+function isBlankCanvas(canvas){
+  const W=canvas.width,H=canvas.height;
+  const mx=Math.floor(W*0.04),my=Math.floor(H*0.04);
+  const w=W-mx*2,h=H-my*2;
+  if(w<=0||h<=0)return false;
+  let d;
+  try{d=canvas.getContext("2d").getImageData(mx,my,w,h).data;}
+  catch(e){return false;}   // 判定できない場合は白紙扱いしない(消しすぎない)
+  // 暗い画素の総量だけで見るとスキャンの孤立ノイズを内容と誤認するため、
+  // 32px四方のセルに区切って「濃さが集中しているセル」を数える。
+  // ノイズは散らばるのでセル内に溜まらず、文字・罫線・印影は必ず溜まる。
+  const STEP=2,CELL=32;
+  const cx=Math.ceil(w/CELL),cy=Math.ceil(h/CELL);
+  const cells=new Int32Array(cx*cy);
+  for(let y=0;y<h;y+=STEP){
+    for(let x=0;x<w;x+=STEP){
+      const i=(y*w+x)*4;
+      // アルファ0(未描画)は白扱い。RGBのいずれかが十分暗ければインクとみなす
+      if(d[i+3]>16&&(d[i]<200||d[i+1]<200||d[i+2]<200))cells[((y/CELL)|0)*cx+((x/CELL)|0)]++;
+    }
+  }
+  let inked=0;
+  for(let i=0;i<cells.length;i++)if(cells[i]>=6)inked++;   // 1セル(256標本)中6点以上
+  return cells.length>0&&inked/cells.length<0.003;         // 内容セルが0.3%未満なら白紙
+}
 // PDFの各ページをPNG(base64)に変換(最大10ページ)。Excelの見積書シート貼り付け用
+// 戻り値: {pages:[base64...], skipped:除外した白紙ページ数}
 async function pdfToPngs(file){
   if(!window.pdfjsLib) throw new Error("PDF読み取り部品の読み込みに失敗しました。ページを再読み込みしてください。");
   const buf=await file.arrayBuffer();
   const pdf=await pdfjsLib.getDocument({data:buf}).promise;
-  const out=[];const n=Math.min(pdf.numPages,10);
+  const rendered=[];const n=Math.min(pdf.numPages,10);
   for(let p=1;p<=n;p++){
     const page=await pdf.getPage(p);
     const vp=page.getViewport({scale:2});
     const canvas=document.createElement("canvas");
     canvas.width=vp.width;canvas.height=vp.height;
     await page.render({canvasContext:canvas.getContext("2d"),viewport:vp}).promise;
-    out.push(canvas.toDataURL("image/png").split(",")[1]);
+    rendered.push({data:canvas.toDataURL("image/png").split(",")[1],blank:isBlankCanvas(canvas)});
   }
-  return out;
+  const kept=rendered.filter(r=>!r.blank);
+  // 全ページが白紙判定なら検出ミスの可能性が高いので、除外せずそのまま貼る
+  if(!kept.length)return {pages:rendered.map(r=>r.data),skipped:0};
+  return {pages:kept.map(r=>r.data),skipped:rendered.length-kept.length};
 }
 // 画像をPNG(base64)に正規化(幅1400px上限に縮小してファイル肥大を防ぐ)
 function imageToPng(u){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>{const MAX=1400;const sc=Math.min(1,MAX/(im.naturalWidth||MAX));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(im.naturalWidth*sc));c.height=Math.max(1,Math.round(im.naturalHeight*sc));c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/png").split(",")[1])};im.onerror=()=>rej(new Error("画像の読み込みに失敗しました"));im.src=u.url;})}
@@ -1055,6 +1101,8 @@ function App(){
   const [ups,setUps]=useState([]);
   const [hot,setHot]=useState(false);
   const [extracting,setExtracting]=useState(false);
+  const [extractNote,setExtractNote]=useState("");  // 自動入力時のAIへの指示(任意)
+  const [reasonNote,setReasonNote]=useState("");    // 起案理由の作成・修正指示(任意)
   const [aiFields,setAiFields]=useState({});
   const [busy,setBusy]=useState(false);
   const [rewriting,setRewriting]=useState(false);
@@ -1098,7 +1146,11 @@ function App(){
           content.push({type:"image",source:{type:"base64",media_type:u.media,data:await fileToB64(u.file)}});
         }
       }
-      content.push({type:"text",text:EXTRACT_PROMPT});
+      // 申請者の指示があれば追記(ストーリー・書きぶりに反映。転記ルールは維持)
+      const note=extractNote.trim();
+      content.push({type:"text",text:EXTRACT_PROMPT+(note?
+        "\n\n【申請者からの指示】\n件名・起案理由の内容や書きぶりは、次の指示を最優先で反映すること。"+
+        "ただし社名・品名・型式・金額・数量を書かれている通りに転記するルールは維持する。\n"+note:"")});
       const r=await fetch("https://api.anthropic.com/v1/messages",{
         method:"POST",
         headers:{"content-type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
@@ -1132,7 +1184,15 @@ function App(){
     setRewriting(true);
     try{
       const items_txt=items.map(it=>`${it.name}(${it.qty}${it.unit})`).join("、");
-      const prompt=`あなたは製造業（食品工場）設備管理部門の稟議書起草担当です。件名「${kenmei}」、対象品目「${items_txt}」について、決裁者が論理的に納得できる起案理由を作成してください。\n(1)背景・現状 (2)必要性とリスク (3)結論 の3段構成で3〜5文。冒頭は全角スペース1つ。丁寧な敬体で事実と論理で説得。起案理由の本文のみ出力し、説明や見出しは付けない。`;
+      const note=reasonNote.trim();
+      let prompt;
+      if(note&&reason.trim()){
+        // 既存の文章がある+指示あり → 指示箇所だけを直す差分修正
+        prompt=`あなたは製造業（食品工場）設備管理部門の稟議書起草担当です。件名「${kenmei}」、対象品目「${items_txt}」の稟議書について、下記の起案理由を【修正指示】に従って手直ししてください。\n\n【現在の起案理由】\n${reason}\n\n【修正指示】\n${note}\n\n指示に関わる箇所だけを直し、それ以外の文章・構成はできるだけ維持する。冒頭は全角スペース1つ。丁寧な敬体。修正後の起案理由の本文のみ出力し、説明や見出しは付けない。`;
+      }else{
+        // 新規作成(指示があれば方向性として反映)
+        prompt=`あなたは製造業（食品工場）設備管理部門の稟議書起草担当です。件名「${kenmei}」、対象品目「${items_txt}」について、決裁者が論理的に納得できる起案理由を作成してください。\n(1)背景・現状 (2)必要性とリスク (3)結論 の3段構成で3〜5文。冒頭は全角スペース1つ。丁寧な敬体で事実と論理で説得。${note?`\n【作成にあたっての指示】次の指示を最優先で反映すること：${note}`:""}\n起案理由の本文のみ出力し、説明や見出しは付けない。`;
+      }
       const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",
         headers:{"content-type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
         body:JSON.stringify({model:MODEL,max_tokens:800,messages:[{role:"user",content:prompt}]})});
@@ -1140,20 +1200,24 @@ function App(){
       const data=await r.json();
       let t=(data.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("").trim();
       if(t&&!t.startsWith("　"))t="　"+t;
-      if(t){setReason(t);showToast("起案理由を作り直しました");}
+      if(t){setReason(t);showToast(note?"指示を反映しました":"起案理由を作り直しました");}
     }catch(e){showToast("作り直しに失敗しました");}
     setRewriting(false);
   };
 
   const buildData=()=>({kenmei,reason,app_date:appDate,contact,items:items.map(it=>({name:it.name,qty:Number(it.qty)||0,unit:it.unit,price:Number(it.price)||0,vendor:it.vendor})),tax_rate:0.10,pay_term:payTerm,pay_plan:payYms.slice(0,items.length).map(ym=>({label:"支払予定",ym})),delivery:deliveryYms.slice(0,items.length),plan_kubun:planKubun.trim(),plan_no:planNo.trim(),budget_month:budgetMonth.replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0)).trim(),budget_amount:Number(budgetAmt)||0,install_place:instPlace.trim()});
   // アップロード(PDF/画像)をすべてPNG(base64)に変換 → 見積書シート貼り付け用
+  // PDFに混ざった白紙ページは除外し、その枚数(blank)も返す
   const collectQuoteImages=async()=>{
-    const arr=[];
+    const arr=[];let blank=0;
     for(const u of ups){
-      if(u.media==="application/pdf"){(await pdfToPngs(u.file)).forEach(b=>arr.push(b));}
+      if(u.media==="application/pdf"){
+        const r=await pdfToPngs(u.file);
+        r.pages.forEach(b=>arr.push(b));blank+=r.skipped;
+      }
       else{arr.push(await imageToPng(u));}
     }
-    return arr;
+    return {images:arr,blank};
   };
   const runPy=async(varName,payload,fnCall)=>{pyodideGlobal.globals.set(varName,JSON.stringify(payload));const b64=await pyodideGlobal.runPythonAsync(fnCall);const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return bytes;};
   const dl=(blob,name)=>{const u=URL.createObjectURL(blob);const a=document.createElement("a");a.href=u;a.download=name;a.click();URL.revokeObjectURL(u);};
@@ -1164,11 +1228,12 @@ function App(){
       await pyReady;
       if(!window.__PY_OK__)throw new Error("エンジンが未準備です。少し待って再度お試しください。");
       const safe=(kenmei||"稟議書").replace(/[\\/:*?"<>|]/g,"_");
-      let qimgs=[];
+      let qimgs=[],blankSkipped=0;
       if(ups.length){
-        try{qimgs=await collectQuoteImages();}
+        try{const r=await collectQuoteImages();qimgs=r.images;blankSkipped=r.blank;}
         catch(e){throw new Error("添付の変換に失敗しました："+(e.message||e));}
       }
+      const blankNote=blankSkipped?`（白紙ページ${blankSkipped}枚を除外）`:"";
       const ringiPayload={...buildData(),quote_images:qimgs};
       const ringiBytes=await runPy("RINGI_JSON",ringiPayload,`
 import json,io,base64
@@ -1185,10 +1250,10 @@ base64.b64encode(_b.getvalue()).decode()`);
         zip.file("注文書_"+safe+".xlsx",orderBytes);
         const blob=await zip.generateAsync({type:"blob"});
         dl(blob,"稟議書一式_"+safe+".zip");
-        showToast("稟議書＋注文書をダウンロードしました");
+        showToast("稟議書＋注文書をダウンロードしました"+blankNote);
       }else{
         dl(new Blob([ringiBytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"稟議書_"+safe+".xlsx");
-        showToast("Excelをダウンロードしました（書式そのまま）");
+        showToast("Excelをダウンロードしました（書式そのまま）"+blankNote);
       }
     }catch(e){setErr("生成に失敗しました："+(e.message||e));}
     setBusy(false);
@@ -1267,6 +1332,7 @@ base64.b64encode(_b.getvalue()).decode()`);
                 </div>)}
               </div>}
               {ups.length>0&&hasKey&&<div className="uact" onClick={e=>e.stopPropagation()}>
+                <input className="unote" value={extractNote} placeholder="AIへの指示（任意）例：故障対応ではなく予防保全として起案／品質リスクを強調" onChange={e=>setExtractNote(e.target.value)} />
                 <button className="btn-extract" onClick={extract} disabled={extracting}>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4"/></svg>
                   AIで自動入力する
@@ -1286,9 +1352,12 @@ base64.b64encode(_b.getvalue()).decode()`);
               <input className="fld" value={kenmei} placeholder="例：新ラインロータリーポンプ交換" onChange={e=>setKenmei(e.target.value)} /></div>
             <div className="fg"><label>1　起案理由{aiFields.reason&&<span className="src">AI</span>}</label>
               <textarea className="fld" value={reason} placeholder="なぜこの購入・修理が必要かを記入します。" onChange={e=>setReason(e.target.value)} />
-              {hasKey&&<div className="reasontools"><button className="relink" disabled={rewriting} onClick={rewriteReason}>
+              {hasKey&&<div className="reasontools">
+                <input className="ainote" value={reasonNote} placeholder="AIへの指示（例：予防保全として書く／2文目を簡潔に／品質リスクを強調）" onChange={e=>setReasonNote(e.target.value)} />
+                <button className="relink" disabled={rewriting} onClick={rewriteReason}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.5 15"/></svg>
-                {rewriting?"作成中…":"起案理由を作り直す（AI）"}</button></div>}
+                {rewriting?"作成中…":(reasonNote.trim()?(reason.trim()?"指示を反映して修正（AI）":"指示をもとに作成（AI）"):"起案理由を作り直す（AI）")}</button>
+              </div>}
             </div>
             <div className="fg">
               <div className="items-h"><label>2　品名・数量・金額・発注先 ＊{aiFields.items&&<span className="src">AI</span>}</label>
